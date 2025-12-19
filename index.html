@@ -1,0 +1,207 @@
+<!DOCTYPE html>
+<html lang="vi">
+<head>
+<meta charset="UTF-8">
+<title>MD5 Analyzer LV MAX</title>
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<script src="https://cdn.jsdelivr.net/npm/chart.js"></script>
+<style>
+body{margin:0;font-family:Consolas,monospace;background:#000;color:#0f0}
+header{text-align:center;padding:10px;border-bottom:1px solid #0f0}
+.box{max-width:500px;margin:15px auto;padding:15px;border:1px solid #0f0}
+input,button{width:100%;padding:8px;margin:5px 0;background:#000;color:#0f0;border:1px solid #0f0}
+button:hover{background:#0f0;color:#000;cursor:pointer}
+.log{font-size:12px;max-height:150px;overflow:auto;border-top:1px solid #0f0;margin-top:5px;padding-top:5px}
+.tai{color:#0f8;font-weight:bold}
+.xiu{color:#f55;font-weight:bold}
+.hidden{display:none}
+</style>
+</head>
+<body>
+
+<header>MD5 ANALYZER — LV MAX</header>
+
+<!-- LOGIN -->
+<div class="box" id="loginBox">
+<input id="lu" placeholder="Username">
+<input id="lp" type="password" placeholder="Password">
+<button onclick="login()">Login</button>
+<hr>
+<h4>Đăng ký</h4>
+<input id="ru" placeholder="Username mới">
+<input id="rp" type="password" placeholder="Password">
+<button onclick="register()">Register</button>
+</div>
+
+<!-- USER -->
+<div class="box hidden" id="userBox">
+<button onclick="logout()">Logout</button>
+<input id="md5" placeholder="Nhập MD5">
+<button onclick="analyze()">Phân tích</button>
+<div id="result"></div>
+<div id="detail"></div>
+<div class="log" id="history"></div>
+</div>
+
+<!-- ADMIN -->
+<div class="box hidden" id="adminBox">
+<h4>Admin Dashboard</h4>
+<h5>Quản lý user</h5>
+<div id="userList" class="log"></div>
+
+<h5>Biểu đồ TÀI/XỈU</h5>
+<canvas id="chartTX" height="150"></canvas>
+
+<h5>Biểu đồ Score theo thời gian</h5>
+<canvas id="chartScore" height="120"></canvas>
+
+<h5>Biểu đồ Entropy theo thời gian</h5>
+<canvas id="chartEntropy" height="120"></canvas>
+
+<h5>Thống kê MD5</h5>
+<div class="log" id="statsBox"></div>
+
+<h5>Log hệ thống</h5>
+<div id="adminLog" class="log"></div>
+</div>
+
+<script>
+/* ===== DATA ===== */
+let users=JSON.parse(localStorage.getItem("users")||"[]");
+if(!users.find(u=>u.u==="admin")) users.push({u:"admin",p:"admin123",role:"admin",ok:true});
+let logs=JSON.parse(localStorage.getItem("logs")||"[]");
+let cur=null,chartTX,chartScore,chartEntropy;
+
+/* ===== AUTH ===== */
+function register(){
+  const u=ru.value.trim(),p=rp.value.trim();
+  if(!u||!p)return alert("Thiếu thông tin");
+  if(users.find(x=>x.u===u))return alert("Tồn tại");
+  users.push({u,p,role:"user",ok:false});save();alert("Đăng ký xong, chờ duyệt");
+}
+function login(){
+  const u=lu.value,p=lp.value;
+  const x=users.find(a=>a.u===u&&a.p===p);
+  if(!x)return alert("Sai");
+  if(x.role==="user"&&!x.ok)return alert("Chưa duyệt");
+  cur=x;
+  loginBox.classList.add("hidden");
+  userBox.classList.remove("hidden");
+  renderHistory();
+  if(x.role==="admin"){
+    adminBox.classList.remove("hidden");
+    renderUsers();
+    initCharts();
+    renderAdminLog();
+    renderStats();
+  }
+}
+function logout(){location.reload()}
+
+/* ===== ANALYZE ===== */
+function analyze(){
+  const m=md5.value.trim().toLowerCase();
+  if(!/^[a-f0-9]{32}$/.test(m))return alert("MD5 sai");
+
+  let bits=[...m].map(x=>parseInt(x,16).toString(2).padStart(4,"0")).join("");
+  let ones=[...bits].filter(b=>b==="1").length;
+  let zeros=bits.length-ones;
+  let entropy=-(ones/bits.length*Math.log2(ones/bits.length)+zeros/bits.length*Math.log2(zeros/bits.length));
+  let score=Math.floor(entropy*30);
+  let tx=score>=50?"TÀI":"XỈU";
+
+  result.innerHTML = tx==="TÀI" ? `<span class="tai">🟢 TÀI</span>` : `<span class="xiu">🔴 XỈU</span>`;
+  detail.innerHTML = `Score: ${score} | Entropy: ${entropy.toFixed(3)}`;
+
+  logs.unshift({t:Date.now(),u:cur.u,md5:m,tx,score,entropy});
+  if(logs.length>500) logs.length=500;
+  localStorage.setItem("logs",JSON.stringify(logs));
+
+  renderHistory();
+  if(cur.role==="admin"){updateCharts(); renderAdminLog(); renderStats();}
+}
+
+/* ===== HISTORY USER ===== */
+function renderHistory(){
+  history.innerHTML=logs.filter(l=>l.u===cur.u).slice(0,20).map(l=>`${l.tx} | ${l.score}`).join("<br>");
+}
+
+/* ===== ADMIN ===== */
+function renderUsers(){
+  userList.innerHTML=users.filter(x=>x.role==="user").map((x,i)=>`
+    ${x.u} [${x.ok?"OK":"WAIT"}]
+    <button onclick="users[${i}].ok=true;save();renderUsers()">Duyệt</button>
+  `).join("<br>");
+}
+function renderAdminLog(){
+  adminLog.innerHTML=logs.slice(0,50).map(l=>`${l.u}|${l.md5}→${l.tx}(${l.score})`).join("<br>");
+}
+function renderStats(){
+  if(!cur || cur.role!=="admin") return;
+  const statsBox=document.getElementById("statsBox");
+  if(logs.length===0){ statsBox.innerHTML="Chưa có dữ liệu MD5"; return; }
+
+  const tai=logs.filter(l=>l.tx==="TÀI").length;
+  const xiu=logs.filter(l=>l.tx==="XỈU").length;
+  const scores=logs.map(l=>l.score);
+  const entropies=logs.map(l=>l.entropy);
+
+  const avgScore=(scores.reduce((a,b)=>a+b,0)/scores.length).toFixed(2);
+  const minScore=Math.min(...scores);
+  const maxScore=Math.max(...scores);
+
+  const avgEntropy=(entropies.reduce((a,b)=>a+b,0)/entropies.length).toFixed(3);
+  const minEntropy=Math.min(...entropies).toFixed(3);
+  const maxEntropy=Math.max(...entropies).toFixed(3);
+
+  statsBox.innerHTML=`
+  Tổng MD5: ${logs.length}<br>
+  TÀI: ${tai} | XỈU: ${xiu}<br>
+  Score: trung bình ${avgScore}, min ${minScore}, max ${maxScore}<br>
+  Entropy: trung bình ${avgEntropy}, min ${minEntropy}, max ${maxEntropy}<br>
+  MD5 mới nhất: ${logs[0].md5} → ${logs[0].tx} (${logs[0].score})
+  `;
+}
+
+/* ===== SAVE USERS ===== */
+function save(){localStorage.setItem("users",JSON.stringify(users));renderUsers()}
+
+/* ===== CHARTS ===== */
+function initCharts(){
+  // TX doughnut
+  chartTX=new Chart(chartTX,{type:"doughnut",
+    data:{labels:["TÀI","XỈU"],datasets:[{data:[0,0],backgroundColor:["#00ff88","#ff5555"]}]},
+    options:{responsive:true,plugins:{legend:{position:"bottom"}}}
+  });
+  // Score line
+  chartScore=new Chart(chartScore,{type:"line",
+    data:{labels:[],datasets:[{label:"Score",data:[],borderColor:"#0f8",backgroundColor:"#0000"}]},
+    options:{responsive:true,plugins:{legend:{display:true}}}
+  });
+  // Entropy line
+  chartEntropy=new Chart(chartEntropy,{type:"line",
+    data:{labels:[],datasets:[{label:"Entropy",data:[],borderColor:"#f55",backgroundColor:"#0000"}]},
+    options:{responsive:true,plugins:{legend:{display:true}}}
+  });
+  updateCharts();
+}
+
+function updateCharts(){
+  if(!chartTX || !chartScore || !chartEntropy) return;
+  const tai=logs.filter(l=>l.tx==="TÀI").length;
+  const xiu=logs.filter(l=>l.tx==="XỈU").length;
+  chartTX.data.datasets[0].data=[tai,xiu];
+
+  const lastLogs=logs.slice(0,50).reverse();
+  chartScore.data.labels=lastLogs.map((l,i)=>i+1);
+  chartScore.data.datasets[0].data=lastLogs.map(l=>l.score);
+
+  chartEntropy.data.labels=lastLogs.map((l,i)=>i+1);
+  chartEntropy.data.datasets[0].data=lastLogs.map(l=>l.entropy);
+
+  chartTX.update(); chartScore.update(); chartEntropy.update();
+}
+</script>
+
+</body>
+</html>
